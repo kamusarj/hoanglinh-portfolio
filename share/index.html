@@ -63,13 +63,13 @@
 
                     <div id="setupPanel">
                         <p class="field-help">Bắt đầu trên thiết bị này</p>
-                        <button type="button" class="btn btn-primary full-width" id="createRoom">[ TAO PHONG MOI ]</button>
+                        <button type="button" class="btn btn-primary full-width" id="createRoom" disabled>[ TAO PHONG MOI ]</button>
                         <div class="join-divider"><span>hoặc vào phòng có sẵn</span></div>
                         <form id="joinForm">
                             <label for="roomInput">Mã phòng</label>
                             <input id="roomInput" name="room" type="text" inputmode="numeric" pattern="[0-9]{6}" class="room-input" placeholder="012345" autocomplete="off" spellcheck="false" minlength="6" maxlength="6" aria-describedby="roomInputHelp" required>
                             <p id="roomInputHelp" class="field-help">Nhập mã 6 chữ số từ thiết bị tạo phòng.</p>
-                            <button type="submit" class="btn btn-secondary full-width" id="joinRoom">[ VAO PHONG ]</button>
+                            <button type="submit" class="btn btn-secondary full-width" id="joinRoom" disabled>[ VAO PHONG ]</button>
                         </form>
                     </div>
 
@@ -88,8 +88,8 @@
 
                     <p class="share-error" id="connectionError" role="alert" hidden></p>
                     <div class="connection-note">
-                        <span class="pixel-label">KEEP BOTH TABS OPEN</span>
-                        <p>Giữ trang mở trên các thiết bị. Người có mã hoặc link có thể vào phòng. Nội dung chỉ giữ trong phiên, không lưu để đọc lại khi phòng đóng.</p>
+                        <span class="pixel-label" id="retentionLabel">CHECKING STORAGE</span>
+                        <p id="retentionNote">Đang kiểm tra khả năng lưu phòng…</p>
                     </div>
                 </aside>
 
@@ -123,7 +123,7 @@
             <noscript><p class="share-error">Bật JavaScript trong trình duyệt để kết nối và chia sẻ text.</p></noscript>
         </main>
 
-        <footer class="share-footer"><a href="../">← Về portfolio của Hoàng Linh</a><p>Không tài khoản · Không cài ứng dụng · Tối đa 6 thiết bị</p></footer>
+        <footer class="share-footer"><a href="../">← Về portfolio của Hoàng Linh</a><p id="shareFooterNote">Không tài khoản · Không cài ứng dụng · Tối đa 6 thiết bị</p></footer>
     </div>
 </body>
 </html>

@@ -1,59 +1,80 @@
 # Share Text
 
-The portfolio's **Share Text** tab opens `/share/`. It works with the existing
-static Vercel deployment: there is no build step, database, API route or secret
-to configure.
+The portfolio's **Share Text** tab opens `/share/`. Rooms use six-digit codes,
+including leading zeroes, and keep the twenty most recent messages. Each message
+accepts up to 20,000 UTF-16 code units (the same limit as the textarea).
 
-## Using a room
+## Saved rooms and automatic deletion
 
-1. Open `/share/` on the first device and choose **Tạo phòng mới**.
-2. Copy the room code or link to another device. Open the link and choose
-   **Vào phòng**, or enter the code manually.
-3. Paste text and choose **Gửi text** (Ctrl/Cmd + Enter). Each message has a
-   **Sao chép** button. Incoming text does not replace a draft.
+With Redis connected, rooms and text survive closing every tab, reloading the
+site, and new Vercel deployments. A room is automatically deleted after **seven
+days without access**. Creating or entering a room, returning to its tab, or
+sending text refreshes its TTL to `604800` seconds. Passive background checks
+do not refresh it. Hidden tabs stop polling.
 
-Keep the room creator's page open. Up to six devices can connect. The creator
-holds the most recent twenty messages in memory and sends them to new arrivals.
-Each message accepts up to 20,000 UTF-16 code units, matching a textarea's
-`maxlength`. Reloading or closing the creator's page ends the room; **Đóng
-phòng** / **Rời phòng** clears that page's room history. Text is never persisted
-in localStorage, a database or the URL. Only the color theme is stored locally.
+All room metadata and messages live in one Redis key, so TTL deletes everything
+together. Redis handles expiration; there is no cron job or periodic full-table
+scan. Checking an expired room does not recreate it. A random room ID protects
+already-open clients from reading or writing a different room if its six-digit
+code is later reused. Anyone with a current room's code or link can enter it.
 
-Room codes are six cryptographically random digits, including leading zeroes.
-PeerJS reserves a code for its active creator. When another creator draws the
-same code, the app automatically retries with a new one (up to five attempts)
-instead of creating a second room with the same code. Codes can be reused after
-the previous creator closes the room and the signaling service releases its ID.
-Anyone with the code or link can enter the room. Invitation codes use a URL
-fragment, and the sharing page disables referrers.
+Entering a room fetches the saved text. Visible pages check for new messages
+every five seconds. Concurrent sends and TTL updates use atomic Redis Lua
+scripts. Leaving a room only leaves the local session; it does not delete saved
+text. History remains bounded at twenty messages. Creating, entering and sending
+also have per-IP request limits, whose counters have their own short TTLs.
 
-## Connection service and limitations
+## Enable storage on Vercel
 
-The pinned, locally served [PeerJS 1.5.5](https://github.com/peers/peerjs/tree/v1.5.5)
-client uses the public PeerJS Cloud for signaling. Text travels over encrypted
-WebRTC data channels. The cloud service must be reachable when creating or
-joining a room. No PeerJS account is required.
+1. Open the `hoanglinh-portfolio` project on Vercel → **Storage** → create or
+   connect an **Upstash Redis** database for the Production environment.
+2. Ensure one complete pair of server environment variables is present:
 
-This default configuration has no authenticated TURN relay. Some corporate
-networks, VPNs and combinations of restrictive NATs cannot establish a direct
-connection. The page reports timeouts and offers reconnection; switching networks
-may help. Consistent support for these networks would require a TURN provider
-and a service issuing short-lived relay credentials. See the
-[PeerJS FAQ](https://peerjs.com/client/faq).
+   - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, or
+   - `KV_REST_API_URL` and `KV_REST_API_TOKEN` (Vercel Marketplace names).
 
-## Development
+3. Redeploy so the API can read the new environment variables. Open
+   `/api/rooms?action=status`: `persistent: true` confirms configuration was
+   detected. Verify it by creating a room, sending text, closing the tab and
+   reopening that room on another device.
 
-Serve the repository root, then open `http://localhost:8000/share/`:
+These credentials stay on the server. Do not add them to browser JS or Git.
+`.env.local` is ignored; `.env.example` contains only empty placeholders.
+
+No npm packages or build command are required. Vercel deploys
+`api/rooms.mjs` as a Node.js function alongside the existing static site.
+
+Until storage is configured, the page explicitly shows **Live session** and uses
+the previous direct WebRTC mode. It never claims text is saved in this mode;
+the creator must keep their tab open. The locally vendored PeerJS client and its
+MIT license remain under `js/vendor/` for that fallback. Existing live rooms do
+not migrate into Redis automatically.
+
+## Development and checks
 
 ```sh
-python3 -m http.server 8000
-node --test tests/*.test.mjs
+# To use a real hosted database locally, fill in the ignored .env.local file:
+cp .env.example .env.local
+node --env-file=.env.local scripts/serve.mjs
+# Or run without storage to test the direct mode:
+node scripts/serve.mjs
 ```
 
-Production requires HTTPS. Localhost is accepted for development. Testing on
-another device over a plain HTTP LAN address does not provide a secure browser
-context; use the HTTPS Vercel URL instead.
+Open `http://127.0.0.1:8000/share/`. This development server serves the same API
+handler as Vercel; a plain Python static server cannot serve saved rooms.
 
-The protocol and transport are in `js/text-room.mjs`; `js/share.js` handles the
-page. PeerJS is vendored under `js/vendor/` with its MIT license. No package
-installation is required to deploy the site.
+```sh
+node --test tests/*.test.mjs
+# Include real Redis integration tests (requires Docker and redis:7-alpine):
+RUN_REDIS_TESTS=1 node --test tests/*.test.mjs
+```
+
+Integration tests create and remove their own temporary Redis container. They
+check seven-day TTLs, refreshes, actual key expiration, reopening after a new
+server instance, code collisions, concurrent sends, stale clients and browser
+client lifecycle behavior. `js/stored-room.mjs` is the saved-room client;
+`server/room-api.mjs` and `server/redis-rooms.mjs` implement the server.
+
+References: [Vercel storage](https://vercel.com/docs/marketplace-storage),
+[Redis expiration](https://redis.io/docs/latest/commands/expire/),
+[Upstash REST API](https://upstash.com/docs/redis/features/restapi).

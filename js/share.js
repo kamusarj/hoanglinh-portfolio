@@ -1,7 +1,9 @@
 import { TextRoom, MAX_TEXT_LENGTH, MAX_HISTORY, formatCode, normalizeCode } from './text-room.mjs';
+import { StoredTextRoom } from './stored-room.mjs';
 
 const $ = (id) => document.getElementById(id);
-const room = new TextRoom();
+let room = new TextRoom();
+let initializing = true;
 const themes = ['sky', 'grape', 'mint', 'sunset', 'cyber', 'forest'];
 let sending = false;
 let previousMessageIds = '';
@@ -69,21 +71,28 @@ function render() {
         idle: 'Chưa kết nối', connecting: 'Đang kết nối…', waiting: 'Chờ thiết bị khác',
         connected: 'Đã kết nối', error: 'Chưa kết nối được',
     };
-    $('connectionStatus').textContent = statuses[room.status];
+    $('connectionStatus').textContent = room.expired ? 'Phòng đã hết hạn' : statuses[room.status];
+    $('createRoom').disabled = $('joinRoom').disabled = initializing || room.status === 'connecting';
     $('statusDot').dataset.state = room.status;
     $('setupPanel').hidden = Boolean(room.code);
     $('roomPanel').hidden = !room.code;
     $('roomCode').textContent = formatCode(room.code);
-    $('deviceCount').textContent = room.devices ? `${room.devices} thiết bị trong phòng` : 'Đang tìm thiết bị…';
+    $('deviceCount').textContent = room.persistent && room.expiresAt
+        ? `Hạn lưu: ${new Date(room.expiresAt).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' })}`
+        : room.devices ? `${room.devices} thiết bị trong phòng` : 'Đang tìm thiết bị…';
     $('deviceCount').hidden = room.status === 'error';
-    $('retryRoom').hidden = room.status !== 'error';
+    $('retryRoom').hidden = room.status !== 'error' || Boolean(room.expired);
     $('connectionError').textContent = room.error;
     $('connectionError').hidden = !room.error;
     $('copyCode').disabled = $('copyLink').disabled = !['waiting', 'connected'].includes(room.status);
-    $('roomHint').textContent = room.role === 'host'
+    $('roomHint').textContent = room.expired
+        ? 'Phòng đã hết hạn. Rời phòng để tạo một phòng mới.'
+        : room.persistent
+        ? 'Bạn có thể đóng tab và mở lại bằng mã hoặc link này. Mỗi lần truy cập hoặc gửi text sẽ gia hạn thêm 7 ngày.'
+        : room.role === 'host'
         ? 'Giữ trang này mở để duy trì phòng. Gửi mã hoặc link cho thiết bị khác để kết nối.'
         : 'Bạn đã vào phòng trên thiết bị tạo phòng. Giữ trang mở ở cả hai phía.';
-    $('leaveRoom').textContent = room.role === 'host' ? 'Đóng phòng' : 'Rời phòng';
+    $('leaveRoom').textContent = !room.persistent && room.role === 'host' ? 'Đóng phòng' : 'Rời phòng';
     if (room.code) history.replaceState(null, '', `#room=${room.code}`);
     renderMessages();
     updateComposer();
@@ -118,15 +127,15 @@ async function copyText(text, message, button) {
     copyTimer = setTimeout(() => { $('copyStatus').textContent = ''; }, 4000);
 }
 
-$('createRoom').addEventListener('click', () => {
-    try { room.create(); } catch (error) { showError(error.message); }
+$('createRoom').addEventListener('click', async () => {
+    try { await room.create(); } catch (error) { showError(error.message); }
 });
-$('joinForm').addEventListener('submit', (event) => {
+$('joinForm').addEventListener('submit', async (event) => {
     event.preventDefault();
-    try { room.join($('roomInput').value); } catch (error) { showError(error.message); }
+    try { await room.join($('roomInput').value); } catch (error) { showError(error.message); }
 });
-$('retryRoom').addEventListener('click', () => {
-    try { room.retry(); } catch (error) { showError(error.message); }
+$('retryRoom').addEventListener('click', async () => {
+    try { await room.retry(); } catch (error) { showError(error.message); }
 });
 $('leaveRoom').addEventListener('click', () => {
     room.leave();
@@ -154,7 +163,9 @@ $('sendForm').addEventListener('submit', async (event) => {
         await room.send(text);
         // Incoming messages never replace an in-progress draft.
         if ($('textInput').value === text) $('textInput').value = '';
-        $('sendStatus').textContent = room.status === 'waiting'
+        $('sendStatus').textContent = room.persistent
+            ? 'Đã lưu text vào phòng. Bạn có thể mở lại trên thiết bị khác.'
+            : room.status === 'waiting'
             ? 'Đã giữ trong phòng. Thiết bị vào sau sẽ nhận được khi trang này còn mở.'
             : 'Đã chia sẻ text vào phòng.';
     } catch (error) {
@@ -169,6 +180,8 @@ room.addEventListener('change', render);
 window.addEventListener('pagehide', () => room.leave());
 // Browsers can restore a page from the back-forward cache after destroying its peer.
 window.addEventListener('pageshow', (event) => { if (event.persisted) render(); });
+document.addEventListener('visibilitychange', () => room.setVisible?.(document.visibilityState === 'visible'));
+window.addEventListener('focus', () => room.touch?.());
 
 setupTheme();
 const linkedCode = normalizeCode(new URLSearchParams(location.hash.slice(1)).get('room'));
@@ -177,7 +190,33 @@ if (linkedCode) {
     $('roomInputHelp').textContent = 'Mã đã điền từ link. Bấm Vào phòng để kết nối.';
 }
 render();
-if (!window.isSecureContext || !window.RTCPeerConnection) {
-    $('createRoom').disabled = $('joinRoom').disabled = true;
-    showError('Cần mở trang qua HTTPS bằng trình duyệt hỗ trợ WebRTC. Bạn có thể dùng link Vercel của portfolio.');
+
+async function initializeStorage() {
+    try {
+        const response = await fetch('/api/rooms?action=status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (!response.ok) throw new Error('Không kiểm tra được khả năng lưu phòng. Tải lại trang để thử tiếp.');
+        const state = await response.json();
+        if (typeof state.persistent !== 'boolean') throw new Error('Không kiểm tra được khả năng lưu phòng. Tải lại trang để thử tiếp.');
+        if (state.persistent) {
+            room.removeEventListener('change', render);
+            room = new StoredTextRoom();
+            room.addEventListener('change', render);
+            room.visible = document.visibilityState === 'visible';
+            $('retentionLabel').textContent = 'SAVED FOR 7 DAYS';
+            $('retentionNote').textContent = 'Bạn có thể đóng tab và mở lại phòng bằng mã 6 chữ số. Phòng và nội dung tự xoá sau 7 ngày không truy cập. Người có mã hoặc link có thể đọc và gửi text.';
+            $('shareFooterNote').textContent = 'Không tài khoản · Không cài ứng dụng · 20 đoạn gần nhất';
+        } else {
+            $('retentionLabel').textContent = 'LIVE SESSION';
+            $('retentionNote').textContent = 'Lưu phòng 7 ngày đang được thiết lập. Hiện phòng chỉ hoạt động khi thiết bị tạo phòng còn mở. Người có mã hoặc link có thể vào phòng.';
+        }
+        initializing = false;
+        render();
+        if (!window.isSecureContext || (!room.persistent && !window.RTCPeerConnection)) {
+            $('createRoom').disabled = $('joinRoom').disabled = true;
+            showError('Mở trang qua HTTPS bằng trình duyệt mới để kết nối. Bạn có thể dùng link Vercel của portfolio.');
+        }
+    } catch (error) {
+        showError(error.message || 'Không kiểm tra được khả năng lưu phòng. Tải lại trang để thử tiếp.');
+    }
 }
+initializeStorage();
