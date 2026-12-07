@@ -283,10 +283,24 @@ const modeReady = (async () => {
 room.addEventListener('change', render);
 room.visible = document.visibilityState === 'visible';
 setupTheme();
-const linkedCode = normalizeCode(new URLSearchParams(location.hash.slice(1)).get('room'));
-if (linkedCode) {
-    $('roomInput').value = formatCode(linkedCode);
-    $('roomInputHelp').textContent = 'Mã đã điền từ link. Bấm Vào phòng để kết nối.';
+const linkedRoom = () => normalizeCode(new URLSearchParams(location.hash.slice(1)).get('room'));
+
+// Opening a room link (or reloading a room tab) enters the room directly instead of only filling in the code.
+function openLinkedRoom() {
+    const code = linkedRoom();
+    if (!code || code === room.code) return;
+    $('roomInput').value = formatCode(code);
+    $('roomInputHelp').textContent = 'Đang mở phòng từ link…';
+    let help = 'Nhập mã 6 chữ số từ thiết bị tạo phòng.';
+    startRoom(async () => {
+        // A live room only exists while its creator is open, so it keeps the explicit Join step.
+        if (!room.persistent) { help = 'Mã đã điền từ link. Bấm Vào phòng để kết nối.'; return; }
+        await room.join(code);
+    }).finally(() => { $('roomInputHelp').textContent = help; });
 }
+// Pasting another room link into an already open tab only changes the hash; no reload happens.
+window.addEventListener('hashchange', openLinkedRoom);
+
 if (cachedPersistent !== null) showStorageMode(cachedPersistent);
 render();
+openLinkedRoom();
