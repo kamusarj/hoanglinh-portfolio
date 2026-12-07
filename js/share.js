@@ -3,7 +3,7 @@ import { StoredTextRoom } from './stored-room.mjs';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_CACHE_KEY = 'share-storage-v1';
-const STATUS_TIMEOUT_MS = 5000;
+const STATUS_TIMEOUT_MS = 3000;
 
 function cachedStorageMode() {
     try {
@@ -145,7 +145,9 @@ async function startRoom(action) {
     starting = true;
     render();
     try {
-        await modeReady;
+        // Saved mode from the last visit opens the room at once, in parallel with the status check.
+        // Only a first visit (or a cached live mode) waits for the server's answer.
+        if (!cachedPersistent) await modeReady;
         if (!window.isSecureContext || (!room.persistent && !window.RTCPeerConnection)) {
             throw new Error('Mở trang qua HTTPS bằng trình duyệt mới để kết nối. Bạn có thể dùng link Vercel của portfolio.');
         }
@@ -209,7 +211,12 @@ $('sendForm').addEventListener('submit', async (event) => {
 
 window.addEventListener('pagehide', () => room.leave());
 // Browsers can restore a page from the back-forward cache after destroying its peer.
-window.addEventListener('pageshow', (event) => { if (event.persisted) render(); });
+// pagehide left the room, so re-enter the room in the URL instead of showing an empty setup panel.
+window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    render();
+    openLinkedRoom();
+});
 document.addEventListener('visibilitychange', () => room.setVisible?.(document.visibilityState === 'visible'));
 window.addEventListener('focus', () => room.touch?.());
 
@@ -256,9 +263,16 @@ function useStorageMode(persistent) {
     render();
 }
 
+// A 404 means the site has no room API (e.g. a plain static server): use the live session.
+// Network errors, timeouts and 5xx (such as a slow cold start) say nothing about storage.
+function readStatus(response) {
+    if (response.status === 404) return { persistent: false };
+    return response.ok ? response.json() : Promise.reject(new Error('status'));
+}
+
 async function checkStorage() {
     const status = window.shareStorageStatus
-        ?? fetch('/api/rooms?action=status', { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject());
+        ?? fetch('/api/rooms?action=status', { cache: 'no-store' }).then(readStatus);
     const state = await Promise.race([status, new Promise((_, reject) => setTimeout(reject, STATUS_TIMEOUT_MS))]);
     if (typeof state?.persistent !== 'boolean') throw new Error('Invalid storage status');
     return state.persistent;
@@ -270,8 +284,10 @@ const modeReady = (async () => {
         persistent = await checkStorage();
         try { localStorage.setItem(STORAGE_CACHE_KEY, JSON.stringify({ persistent })); } catch { /* Checked again next visit. */ }
     } catch {
-        // An unreachable check must not lock the page: reuse the last known mode, else the live session.
-        persistent = cachedPersistent ?? false;
+        // A slow or failed check must not push a saved room into the live session, where it can
+        // never be found (joining would wait for a WebRTC peer that does not exist). Reuse the
+        // last known mode, else assume the saved mode the deployed site uses.
+        persistent = cachedPersistent ?? true;
     }
     useStorageMode(persistent);
     if (!room.persistent) loadPeer().catch(() => { /* Retried when a room is started. */ });

@@ -10,8 +10,9 @@
         // Start the storage check while the rest of the page is still loading.
         // It must stay before the stylesheets: inline scripts wait for pending CSS.
         window.shareStorageStatus = fetch('/api/rooms?action=status', { cache: 'no-store' })
-            .then((response) => response.ok ? response.json() : Promise.reject(new Error('status')));
-        window.shareStorageStatus.catch(() => { /* share.js falls back to a live session. */ });
+            .then((response) => response.status === 404 ? { persistent: false }
+                : response.ok ? response.json() : Promise.reject(new Error('status')));
+        window.shareStorageStatus.catch(() => { /* share.js reuses the last known mode, else saved mode. */ });
     </script>
     <link rel="modulepreload" href="../js/text-room.mjs">
     <link rel="modulepreload" href="../js/stored-room.mjs">
