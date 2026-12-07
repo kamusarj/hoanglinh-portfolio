@@ -6,6 +6,15 @@
     <meta name="referrer" content="no-referrer">
     <meta name="description" content="Chia sẻ văn bản trực tiếp giữa máy tính, điện thoại và các thiết bị bằng một mã phòng. Không cần tài khoản.">
     <title>Share Text | Bùi Hoàng Linh</title>
+    <script>
+        // Start the storage check while the rest of the page is still loading.
+        // It must stay before the stylesheets: inline scripts wait for pending CSS.
+        window.shareStorageStatus = fetch('/api/rooms?action=status', { cache: 'no-store' })
+            .then((response) => response.ok ? response.json() : Promise.reject(new Error('status')));
+        window.shareStorageStatus.catch(() => { /* share.js falls back to a live session. */ });
+    </script>
+    <link rel="modulepreload" href="../js/text-room.mjs">
+    <link rel="modulepreload" href="../js/stored-room.mjs">
     <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -18,7 +27,6 @@
             if (theme) document.documentElement.dataset.theme = theme;
         } catch (error) { /* Use the default theme when storage is unavailable. */ }
     </script>
-    <script src="../js/vendor/peerjs-1.5.5.min.js" defer></script>
     <script src="../js/share.js" type="module"></script>
 </head>
 <body class="share-page">

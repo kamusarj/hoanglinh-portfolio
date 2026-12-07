@@ -2,8 +2,20 @@ import { TextRoom, MAX_TEXT_LENGTH, MAX_HISTORY, formatCode, normalizeCode } fro
 import { StoredTextRoom } from './stored-room.mjs';
 
 const $ = (id) => document.getElementById(id);
-let room = new TextRoom();
-let initializing = true;
+const STORAGE_CACHE_KEY = 'share-storage-v1';
+const STATUS_TIMEOUT_MS = 5000;
+
+function cachedStorageMode() {
+    try {
+        const value = JSON.parse(localStorage.getItem(STORAGE_CACHE_KEY));
+        return typeof value?.persistent === 'boolean' ? value.persistent : null;
+    } catch { return null; }
+}
+
+const cachedPersistent = cachedStorageMode();
+// A cached answer makes the buttons usable immediately; the server check still runs in the background.
+let room = cachedPersistent ? new StoredTextRoom() : new TextRoom();
+let starting = false;
 const themes = ['sky', 'grape', 'mint', 'sunset', 'cyber', 'forest'];
 let sending = false;
 let previousMessageIds = '';
@@ -72,7 +84,7 @@ function render() {
         connected: 'Đã kết nối', error: 'Chưa kết nối được',
     };
     $('connectionStatus').textContent = room.expired ? 'Phòng đã hết hạn' : statuses[room.status];
-    $('createRoom').disabled = $('joinRoom').disabled = initializing || room.status === 'connecting';
+    $('createRoom').disabled = $('joinRoom').disabled = starting || room.status === 'connecting';
     $('statusDot').dataset.state = room.status;
     $('setupPanel').hidden = Boolean(room.code);
     $('roomPanel').hidden = !room.code;
@@ -127,12 +139,31 @@ async function copyText(text, message, button) {
     copyTimer = setTimeout(() => { $('copyStatus').textContent = ''; }, 4000);
 }
 
-$('createRoom').addEventListener('click', async () => {
-    try { await room.create(); } catch (error) { showError(error.message); }
-});
-$('joinForm').addEventListener('submit', async (event) => {
+// Buttons stay usable while storage is checked; a click only waits for whatever is still in flight.
+async function startRoom(action) {
+    if (starting) return;
+    starting = true;
+    render();
+    try {
+        await modeReady;
+        if (!window.isSecureContext || (!room.persistent && !window.RTCPeerConnection)) {
+            throw new Error('Mở trang qua HTTPS bằng trình duyệt mới để kết nối. Bạn có thể dùng link Vercel của portfolio.');
+        }
+        if (!room.persistent) await loadPeer();
+        starting = false;
+        await action();
+    } catch (error) {
+        showError(error.message);
+    } finally {
+        starting = false;
+        render();
+    }
+}
+
+$('createRoom').addEventListener('click', () => startRoom(() => room.create()));
+$('joinForm').addEventListener('submit', (event) => {
     event.preventDefault();
-    try { await room.join($('roomInput').value); } catch (error) { showError(error.message); }
+    startRoom(() => room.join($('roomInput').value));
 });
 $('retryRoom').addEventListener('click', async () => {
     try { await room.retry(); } catch (error) { showError(error.message); }
@@ -176,47 +207,86 @@ $('sendForm').addEventListener('submit', async (event) => {
     }
 });
 
-room.addEventListener('change', render);
 window.addEventListener('pagehide', () => room.leave());
 // Browsers can restore a page from the back-forward cache after destroying its peer.
 window.addEventListener('pageshow', (event) => { if (event.persisted) render(); });
 document.addEventListener('visibilitychange', () => room.setVisible?.(document.visibilityState === 'visible'));
 window.addEventListener('focus', () => room.touch?.());
 
+let peerLoading = null;
+// PeerJS (~87 KB) is only needed for the live fallback, so it is no longer on the critical path.
+function loadPeer() {
+    if (globalThis.Peer) return Promise.resolve();
+    peerLoading ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = new URL('./vendor/peerjs-1.5.5.min.js', import.meta.url).href;
+        script.onload = resolve;
+        script.onerror = () => {
+            peerLoading = null;
+            script.remove();
+            reject(new Error('Không tải được công cụ kết nối. Kiểm tra mạng rồi thử lại.'));
+        };
+        document.head.append(script);
+    });
+    return peerLoading.then(() => {
+        if (room instanceof TextRoom) room.PeerConstructor = globalThis.Peer;
+    });
+}
+
+function showStorageMode(persistent) {
+    if (persistent) {
+        $('retentionLabel').textContent = 'SAVED FOR 7 DAYS';
+        $('retentionNote').textContent = 'Bạn có thể đóng tab và mở lại phòng bằng mã 6 chữ số. Phòng và nội dung tự xoá sau 7 ngày không truy cập. Người có mã hoặc link có thể đọc và gửi text.';
+        $('shareFooterNote').textContent = 'Không tài khoản · Không cài ứng dụng · 20 đoạn gần nhất';
+    } else {
+        $('retentionLabel').textContent = 'LIVE SESSION';
+        $('retentionNote').textContent = 'Lưu phòng 7 ngày đang được thiết lập. Hiện phòng chỉ hoạt động khi thiết bị tạo phòng còn mở. Người có mã hoặc link có thể vào phòng.';
+    }
+}
+
+function useStorageMode(persistent) {
+    showStorageMode(persistent);
+    if (Boolean(room.persistent) === persistent) return;
+    // Never replace a room the user has already opened; the new mode applies on the next visit.
+    if (room.code || room.status !== 'idle') return;
+    room.removeEventListener('change', render);
+    room = persistent ? new StoredTextRoom() : new TextRoom(globalThis.Peer);
+    room.addEventListener('change', render);
+    if (persistent) room.visible = document.visibilityState === 'visible';
+    render();
+}
+
+async function checkStorage() {
+    const status = window.shareStorageStatus
+        ?? fetch('/api/rooms?action=status', { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject());
+    const state = await Promise.race([status, new Promise((_, reject) => setTimeout(reject, STATUS_TIMEOUT_MS))]);
+    if (typeof state?.persistent !== 'boolean') throw new Error('Invalid storage status');
+    return state.persistent;
+}
+
+const modeReady = (async () => {
+    let persistent;
+    try {
+        persistent = await checkStorage();
+        try { localStorage.setItem(STORAGE_CACHE_KEY, JSON.stringify({ persistent })); } catch { /* Checked again next visit. */ }
+    } catch {
+        // An unreachable check must not lock the page: reuse the last known mode, else the live session.
+        persistent = cachedPersistent ?? false;
+    }
+    useStorageMode(persistent);
+    if (!room.persistent) loadPeer().catch(() => { /* Retried when a room is started. */ });
+    if (!window.isSecureContext || (!room.persistent && !window.RTCPeerConnection)) {
+        showError('Mở trang qua HTTPS bằng trình duyệt mới để kết nối. Bạn có thể dùng link Vercel của portfolio.');
+    }
+})();
+
+room.addEventListener('change', render);
+room.visible = document.visibilityState === 'visible';
 setupTheme();
 const linkedCode = normalizeCode(new URLSearchParams(location.hash.slice(1)).get('room'));
 if (linkedCode) {
     $('roomInput').value = formatCode(linkedCode);
     $('roomInputHelp').textContent = 'Mã đã điền từ link. Bấm Vào phòng để kết nối.';
 }
+if (cachedPersistent !== null) showStorageMode(cachedPersistent);
 render();
-
-async function initializeStorage() {
-    try {
-        const response = await fetch('/api/rooms?action=status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-        if (!response.ok) throw new Error('Không kiểm tra được khả năng lưu phòng. Tải lại trang để thử tiếp.');
-        const state = await response.json();
-        if (typeof state.persistent !== 'boolean') throw new Error('Không kiểm tra được khả năng lưu phòng. Tải lại trang để thử tiếp.');
-        if (state.persistent) {
-            room.removeEventListener('change', render);
-            room = new StoredTextRoom();
-            room.addEventListener('change', render);
-            room.visible = document.visibilityState === 'visible';
-            $('retentionLabel').textContent = 'SAVED FOR 7 DAYS';
-            $('retentionNote').textContent = 'Bạn có thể đóng tab và mở lại phòng bằng mã 6 chữ số. Phòng và nội dung tự xoá sau 7 ngày không truy cập. Người có mã hoặc link có thể đọc và gửi text.';
-            $('shareFooterNote').textContent = 'Không tài khoản · Không cài ứng dụng · 20 đoạn gần nhất';
-        } else {
-            $('retentionLabel').textContent = 'LIVE SESSION';
-            $('retentionNote').textContent = 'Lưu phòng 7 ngày đang được thiết lập. Hiện phòng chỉ hoạt động khi thiết bị tạo phòng còn mở. Người có mã hoặc link có thể vào phòng.';
-        }
-        initializing = false;
-        render();
-        if (!window.isSecureContext || (!room.persistent && !window.RTCPeerConnection)) {
-            $('createRoom').disabled = $('joinRoom').disabled = true;
-            showError('Mở trang qua HTTPS bằng trình duyệt mới để kết nối. Bạn có thể dùng link Vercel của portfolio.');
-        }
-    } catch (error) {
-        showError(error.message || 'Không kiểm tra được khả năng lưu phòng. Tải lại trang để thử tiếp.');
-    }
-}
-initializeStorage();
